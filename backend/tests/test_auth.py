@@ -403,9 +403,29 @@ def test_duplicate_display_names_are_allowed_but_usernames_are_unique(monkeypatc
 
 
 
-def test_binary_video_upload_and_raw_media_delivery(monkeypatch):
+def test_binary_video_upload_and_raw_media_delivery(monkeypatch, tmp_path):
+    import imageio_ffmpeg
+    import subprocess
+
     sent = {}
     monkeypatch.setattr(auth, "_send_code", lambda email, code, purpose='': sent.update(email=email, code=code))
+    # Generate a real, short MP4 fixture. The old fixture was only an ftyp header,
+    # so the newly-added transcoder correctly rejected it as malformed.
+    sample_path = tmp_path / "sample.mp4"
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    generated = subprocess.run(
+        [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=160x120:d=1",
+            "-frames:v", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(sample_path),
+        ],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert generated.returncode == 0, generated.stderr.decode("utf-8", "ignore")
+    sample_video = sample_path.read_bytes()
     body = {"username":"video_user","email":"video@example.com","password":"StrongPass!123","age_confirmed":True,"terms_accepted":True,"privacy_acknowledged":True}
     registered = client.post("/api/auth/register", json=body)
     assert registered.status_code == 202
@@ -422,19 +442,20 @@ def test_binary_video_upload_and_raw_media_delivery(monkeypatch):
             "media_duration_seconds":"5",
             "hashtags":"[\"운동\"]",
         },
-        files={"media":("sample.mp4", bytes.fromhex("000000186674797069736f6d0000020069736f6d69736f32"), "video/mp4")},
+        files={"media":("sample.mp4", sample_video, "video/mp4")},
     )
     assert created.status_code == 201, created.text
     post_id = created.json()["post"]["id"]
     raw = client.get(f"/api/posts/{post_id}/media/file", headers=headers)
     assert raw.status_code == 200
     assert raw.headers["content-type"].startswith("video/mp4")
-    assert raw.content == bytes.fromhex("000000186674797069736f6d0000020069736f6d69736f32")
+    assert raw.content != sample_video
+    assert raw.content[4:8] == b"ftyp"
     playback = client.get(f"/api/posts/{post_id}/media/playback", headers=headers)
     assert playback.status_code == 200
     stream = client.get(playback.json()["url"], headers={"Range":"bytes=0-4"})
     assert stream.status_code == 206
-    assert stream.content == bytes.fromhex("0000001866")
+    assert stream.content == raw.content[:5]
     assert stream.headers["content-range"].startswith("bytes 0-4/")
     assert stream.headers["accept-ranges"] == "bytes"
 
