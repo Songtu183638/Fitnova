@@ -1300,7 +1300,16 @@ def get_post_media_file(post_id: int, user: dict = Depends(_current_user)):
         contents = base64.b64decode(match.group(2), validate=False)
     except (ValueError, TypeError):
         raise HTTPException(status_code=500, detail="미디어 파일을 읽지 못했습니다.")
-    return Response(content=contents, media_type=match.group(1), headers={"Cache-Control": "private, max-age=120", "X-Content-Type-Options": "nosniff"})
+    media_type = match.group(1)
+    if media_type.startswith("video/"):
+        contents = _normalize_video_h264(contents)
+        media_type = "video/mp4"
+        with _video_cache_lock:
+            _video_cache[post_id] = (media_type, contents)
+            _video_cache.move_to_end(post_id)
+            while len(_video_cache) > _VIDEO_CACHE_MAX_ITEMS:
+                _video_cache.popitem(last=False)
+    return Response(content=contents, media_type=media_type, headers={"Cache-Control": "private, max-age=120", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/api/posts/{post_id}/media")

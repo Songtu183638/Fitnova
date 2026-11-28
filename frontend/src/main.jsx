@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import {
   Activity, ArrowRight, Bell, CheckCircle2, Compass, Eye, EyeOff, Flame,
   Heart, Home, LockKeyhole, LogOut, Mail, MessageCircle, Send, ShieldCheck,
@@ -1185,7 +1186,7 @@ function Dashboard({ user, tab, setTab, logout }) {
     <aside className="side-rail"><a className="brand" href="#feed"><span className="brand-icon"><Activity size={21}/></span><span className="rail-brand">FIT<span>NOVA</span></span></a><div className="rail-nav">{nav.map(item=><button key={item.id} className={item.id==='create'?'nav-create':tab===item.id?'selected':''} onClick={()=>handleNav(item.id)} aria-label={item.id==='create'?tr("게시물 작성"):undefined}><item.icon size={20}/><span>{item.label}</span></button>)}</div><div className="rail-bottom"><div className="avatar">{user.username.slice(0,1).toUpperCase()}</div><button className="rail-logout" onClick={logout} aria-label={tr("로그아웃")}><LogOut size={18}/></button></div></aside>
     <section className="dashboard-main"><header className={"dash-top "+(tab==="messages"&&activeChat?"chat-top-hidden":"")}><div><div className="eyebrow"><Sparkles size={13}/> MOVE. CONNECT. EVOLVE.</div><h1>{tab==='feed'?tr("함께 성장하는 피드"):tab==='home'?tr("오늘도 한 단계 성장해요"):tab==='steps'?tr("이번 주 걸음 수"):tab==='analysis'?tr("운동 데이터 분석"):tab==='messages'?tr("메시지"):tab==='settings'?tr("설정"):tab==='saved'?tr("저장한 게시물"):tab==='moderation'?tr("신고 관리"):tr("나의 FITNOVA")}</h1><span className="top-tagline">{tr("오늘의 운동을")}<br/>{tr("함께 기록해요")}</span></div><a className="top-brand" href="#top" aria-label={tr("FITNOVA 홈")} onClick={e=>{e.preventDefault();handleNav('home');window.scrollTo({top:0,behavior:'smooth'});}}>FITNOVA</a><div className="top-actions"><button className="icon-surface" aria-label={tr("검색")} title={tr("검색")} onClick={()=>{setSearchOpen(true);setNotificationsOpen(false);}}><Search size={19}/></button><button className="icon-surface notification-trigger" aria-label={tr("알림")} title={tr("알림")} onClick={()=>{setNotificationsOpen(!notificationsOpen);setSearchOpen(false);if(!notificationsOpen)loadNotifications(true);}}><Bell size={19}/>{unreadCount>0&&<i className="notification-dot">{unreadCount>9?'9+':unreadCount}</i>}</button><button className="user-chip" onClick={()=>setProfileOpen(!profileOpen)}><span className="avatar">{user.username.slice(0,1).toUpperCase()}</span><span><b>{user.username}</b><small>{tr("FITNOVA 멤버")}</small></span></button>{profileOpen&&<div className="profile-pop"><b>{user.username}</b><span>{user.email}</span><button onClick={logout}><LogOut size={15}/> {tr("로그아웃")}</button></div>}</div></header>
     <div className="page-transition" key={tab}>
-    {error&&<div className="alert error feed-alert">{error}</div>}{notice&&<div className="alert success feed-alert">{notice}</div>}
+    {(error||notice)&&createPortal(<div className="feed-toast-layer" role="status" aria-live="polite">{error&&<div className="alert error feed-alert">{error}</div>}{notice&&!error&&<div className="alert success feed-alert">{notice}</div>}</div>,document.body)}
     {tab==='moderation'&&user.is_master&&<ModerationPanel/>}
     {tab==='steps'&&<StepCounterPanel />}
     {tab==='analysis'&&<WorkoutAnalysisPanel records={workoutRecords} onSaveRecord={saveWorkoutRecord} onRefresh={loadWorkoutRecords} />}
@@ -1353,9 +1354,20 @@ function PostCard({post,user,prettyDate,removePost,toggleLike,onShareToDm=()=>{}
          const cached = mediaRetry === 0 ? cacheGet(playbackUrlCache, mediaCacheKey) : null;
          if (cached) { if(active) setMediaData(cached); return; }
          if (mediaRetry > 0) playbackUrlCache.delete(mediaCacheKey);
-         const data=await api('/api/posts/'+post.id+'/media/playback');
-         if (!data.url) throw new Error(tr("미디어 주소를 받지 못했습니다."));
-         const url=API+data.url;
+         let url='';
+         try {
+           const data=await api('/api/posts/'+post.id+'/media/playback');
+           if (!data.url) throw new Error(tr("미디어 주소를 받지 못했습니다."));
+           url=API+data.url;
+         } catch (playbackError) {
+           // Fallback to authenticated raw-media endpoint if signed playback URL fails.
+           const token=localStorage.getItem(TOKEN_KEY);
+           const response=await fetch(API+'/api/posts/'+post.id+'/media/file',{headers:token?{Authorization:'Bearer '+token}:{}});
+           if(!response.ok) throw playbackError;
+           const videoBlob=await response.blob();
+           if(!videoBlob.size) throw playbackError;
+           url=URL.createObjectURL(videoBlob);
+         }
          cacheSet(playbackUrlCache,mediaCacheKey,url,120000,12);
          if(active) setMediaData(url);
        } else {
